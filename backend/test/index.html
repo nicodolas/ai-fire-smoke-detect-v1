@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Login With Firebase Modular</title>
+</head>
+<body>
+  <h2>Login</h2>
+  <input type="email" id="email" placeholder="Email" />
+  <input type="password" id="password" placeholder="Password" />
+  <button id="loginBtn">Login</button>
+
+  <!-- Firebase SDK -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
+    import { getAuth, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
+    import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-analytics.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyCiJXHAp2x2i_z2iLQvx9DEruDQ6F6PN68",
+      authDomain: "ai-detect-fire-smoke.firebaseapp.com",
+      projectId: "ai-detect-fire-smoke",
+      storageBucket: "ai-detect-fire-smoke.firebasestorage.app",
+      messagingSenderId: "324180536557",
+      appId: "1:324180536557:web:95a6bc490f068f565770e4",
+      measurementId: "G-4RGMDK9BZL"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const analytics = getAnalytics(app);
+
+    document.getElementById('loginBtn').addEventListener('click', async () => {
+      const email = document.getElementById('email').value;
+      const password = document.getElementById('password').value;
+
+      try {
+        const userCredential = await signInWithEmailAndPassword(auth, email, password);
+        console.log("✅ Đăng nhập thành công:", userCredential.user.email);
+        const token = await userCredential.user.getIdToken();
+        const uid= await userCredential.user.uid;
+        console.log("🔥 UID:", uid);
+        console.log("🔥 Token:", token);
+        alert("Đăng nhập thành công!");
+      } catch (error) {
+        console.error("❌ Đăng nhập thất bại:", error.message);
+        alert("Đăng nhập thất bại: " + error.message);
+      }
+    });
+  </script>
+</body>
+</html>
