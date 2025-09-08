@@ -1,5 +1,5 @@
 fastapi
 uvicorn
-torch
 ultralytics
 opencv-python
+python-multipart
