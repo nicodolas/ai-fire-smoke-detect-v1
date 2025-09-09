@@ -7,11 +7,15 @@ import detectRouter from "./routes/detect.js";
 import cameraRouter from "./routes/cameras.js";
 import alertRouter from "./routes/alerts.js";
 
+import authRouter from "./routes/auth.js"; //
+
 dotenv.config();
+
 
 const app = express();
 app.use(cors());
-app.use(bodyParser.json());
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
 
 app.get("/", (req, res) => {
   res.send("🔥 Fire Detection API is running!");
@@ -20,6 +24,8 @@ app.get("/", (req, res) => {
 app.use("/api/detect", detectRouter);
 app.use("/api/cameras", cameraRouter);
 app.use("/api/alerts", alertRouter);
+
+app.use("/api/auth", authRouter);
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () =>

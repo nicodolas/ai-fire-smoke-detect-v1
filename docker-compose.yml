@@ -5,7 +5,7 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - DETECTOR_URL=http://detector:8000
+      - DETECTOR_URL=http://detector:8000/detect
     depends_on:
       - detector
     volumes:
