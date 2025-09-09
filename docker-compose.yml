@@ -1,21 +1,25 @@
 version: "3.9"
+
 services:
+  detector:
+    build: ./detector
+    container_name: detector
+    ports:
+      - "8000:8000"          # map cổng ra host
+    volumes:
+      - ./detector:/app
+    restart: always
+    # FastAPI trong container đã bind 0.0.0.0, không cần network extra
+
   backend:
     build: ./backend
+    container_name: backend
     ports:
-      - "3000:3000"
+      - "3000:3000"          # map cổng Node.js ra host
     environment:
-      - DETECTOR_URL=http://detector:8000
+      DETECTOR_URL: "http://detector:8000/detect"  # dùng tên service 'detector'
     depends_on:
       - detector
     volumes:
       - ./backend:/app
-    restart: always
-
-  detector:
-    build: ./detector
-    ports:
-      - "8000:8000"
-    volumes:
-      - ./detector:/app
     restart: always

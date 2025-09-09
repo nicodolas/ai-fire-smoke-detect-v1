@@ -1,17 +1,18 @@
 <!DOCTYPE html>
 <html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>Login With Firebase Modular</title>
-</head>
-<body>
-  <h2>Login</h2>
-  <input type="email" id="email" placeholder="Email" />
-  <input type="password" id="password" placeholder="Password" />
-  <button id="loginBtn">Login</button>
+  <head>
+    <meta charset="UTF-8">
+    <title>Login With Firebase Modular</title>
+  </head>
+  <body>
+    <h2>Login</h2>
+    <input type="email" id="email" placeholder="Email" />
+    <input type="password" id="password" placeholder="Password" />
+    <button id="loginBtn">Login</button>
+    <textarea id="result" rows="10" cols="50" readonly></textarea>
 
-  <!-- Firebase SDK -->
-  <script type="module">
+    <!-- Firebase SDK -->
+    <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-app.js";
     import { getAuth, signInWithEmailAndPassword } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-auth.js";
     import { getAnalytics } from "https://www.gstatic.com/firebasejs/11.10.0/firebase-analytics.js";
@@ -41,6 +42,7 @@
         const uid= await userCredential.user.uid;
         console.log("🔥 UID:", uid);
         console.log("🔥 Token:", token);
+        result.value = `Token: ${token}`;
         alert("Đăng nhập thành công!");
       } catch (error) {
         console.error("❌ Đăng nhập thất bại:", error.message);
@@ -48,5 +50,5 @@
       }
     });
   </script>
-</body>
+  </body>
 </html>
