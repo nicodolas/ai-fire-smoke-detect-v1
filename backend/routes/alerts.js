@@ -7,8 +7,9 @@ const router = express.Router();
 router.get("/", verifyToken, async (req, res) => {
   try {
     const snapshot = await admin.firestore
+      .collection("users")
+      .doc(req.uid)
       .collection("alerts")
-      .where("uid", "==", req.uid)
       .orderBy("timestamp", "desc")
       .get();
 
@@ -20,19 +21,72 @@ router.get("/", verifyToken, async (req, res) => {
 });
 
 router.post("/", verifyToken, async (req, res) => {
-  const { cameraId, confidence, imageUrl } = req.body;
+  const { cameraId, imageUrl } = req.body;
   try {
-    const alertRef = await admin.firestore.collection("alerts").add({
-      uid: req.uid,
-      cameraId,
-      confidence,
-      imageUrl,
-      timestamp: new Date(),
-    });
+    const alertRef = await admin.firestore
+      .collection("users")
+      .doc(req.uid)
+      .collection("alerts")
+      .add({
+        cameraId,
+        imageUrl,
+        status: "visible",
+        timestamp: new Date(),
+      });
     res.json({ id: alertRef.id });
   } catch (err) {
     res.status(500).send("Error saving alert");
   }
 });
+// Xoá mềm 1 alert
+router.patch("/:id", verifyToken, async (req, res) => {
+  const alertId = req.params.id;
 
+  try {
+    const alertRef = admin.firestore
+      .collection("users")
+      .doc(req.uid)
+      .collection("alerts")
+      .doc(alertId);
+
+    await alertRef.update({ status: "disabled" });
+
+    res.json({ message: "Alert disabled successfully" });
+  } catch (err) {
+    console.error(err);
+    res.status(500).send("Error disabling alert");
+  }
+});
+
+// Xoá mềm nhiều alerts
+router.patch("/", verifyToken, async (req, res) => {
+  const { alertIds } = req.body; // mảng id alert muốn xoá mềm
+
+  if (!Array.isArray(alertIds) || alertIds.length === 0) {
+    return res
+      .status(400)
+      .json({ error: "alertIds must be a non-empty array" });
+  }
+
+  try {
+    const batch = admin.firestore.batch();
+
+    const alertsRef = admin.firestore
+      .collection("users")
+      .doc(req.uid)
+      .collection("alerts");
+
+    alertIds.forEach((id) => {
+      const docRef = alertsRef.doc(id);
+      batch.update(docRef, { status: "disabled" });
+    });
+
+    await batch.commit();
+
+    res.json({ message: `Disabled ${alertIds.length} alerts successfully` });
+  } catch (err) {
+    console.error(err);
+    res.status(500).send("Error disabling alerts");
+  }
+});
 export default router;
