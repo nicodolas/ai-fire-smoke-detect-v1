@@ -4,4 +4,4 @@ node_modules/
 # Firebase credentials
 backend/serviceAccountKey.json
 
-
+backend/test/img/test_webcam/
