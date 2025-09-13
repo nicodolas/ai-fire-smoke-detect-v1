@@ -21,7 +21,7 @@ router.get("/", verifyToken, async (req, res) => {
 });
 
 router.post("/", verifyToken, async (req, res) => {
-  const { cameraId, imageUrl } = req.body;
+  const { cameraId,cameraName,type,location, imageUrl } = req.body;
   try {
     const alertRef = await admin.firestore
       .collection("users")
@@ -29,6 +29,9 @@ router.post("/", verifyToken, async (req, res) => {
       .collection("alerts")
       .add({
         cameraId,
+        cameraName,
+        location,
+        type, 
         imageUrl,
         status: "visible",
         timestamp: new Date(),

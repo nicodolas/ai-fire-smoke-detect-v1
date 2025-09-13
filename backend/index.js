@@ -11,6 +11,11 @@ import authRouter from "./routes/auth.js"; //
 
 dotenv.config();
 
+console.log("Cloudinary config:", {
+  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+  api_key: process.env.CLOUDINARY_API_KEY ? "OK" : "MISSING",
+  api_secret: process.env.CLOUDINARY_API_SECRET ? "OK" : "MISSING",
+});
 
 const app = express();
 app.use(cors());
@@ -26,6 +31,7 @@ app.use("/api/cameras", cameraRouter);
 app.use("/api/alerts", alertRouter);
 
 app.use("/api/auth", authRouter);
+
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () =>
