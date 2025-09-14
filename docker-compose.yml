@@ -21,3 +21,4 @@ services:
     volumes:
       - ./detector:/app
     restart: always
+#docker-compose up --build
