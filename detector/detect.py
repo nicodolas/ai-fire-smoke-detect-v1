@@ -6,6 +6,8 @@ import numpy as np
 from ultralytics import YOLO
 from fastapi import FastAPI, UploadFile, File
 import uvicorn
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 
 # Vô hiệu hóa cảnh báo và log
 warnings.filterwarnings("ignore")
@@ -16,6 +18,9 @@ model_path = os.path.join(os.path.dirname(__file__), "fireandsmoke.pt")
 model = YOLO(model_path)
 
 app = FastAPI()
+
+# Thread pool executor để chạy inference đa luồng
+executor = ThreadPoolExecutor(max_workers=4)  #  có thể tăng số luồng tuỳ CPU
 
 def run_inference(img_bytes: bytes):
     nparr = np.frombuffer(img_bytes, np.uint8)
@@ -39,7 +44,10 @@ def run_inference(img_bytes: bytes):
 @app.post("/detect")
 async def detect(image: UploadFile = File(...)):
     img_bytes = await image.read()
-    return run_inference(img_bytes)
+    # Chạy run_inference trên thread pool để không block event loop
+    loop = asyncio.get_event_loop()
+    result = await loop.run_in_executor(executor, run_inference, img_bytes)
+    return result
 
 if __name__ == "__main__":
     uvicorn.run(app, host="0.0.0.0", port=8000)
