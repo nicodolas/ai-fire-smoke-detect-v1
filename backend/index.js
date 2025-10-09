@@ -6,7 +6,7 @@ import bodyParser from "body-parser";
 import detectRouter from "./routes/detect.js";
 import cameraRouter from "./routes/cameras.js";
 import alertRouter from "./routes/alerts.js";
-
+import streamRoutes from "./routes/stream.js";
 import authRouter from "./routes/auth.js"; //
 
 dotenv.config();
@@ -29,9 +29,8 @@ app.get("/", (req, res) => {
 app.use("/api/detect", detectRouter);
 app.use("/api/cameras", cameraRouter);
 app.use("/api/alerts", alertRouter);
-
+app.use("/api/stream", streamRoutes);
 app.use("/api/auth", authRouter);
-
 
 const PORT = process.env.PORT || 3000;
 app.listen(PORT, () =>

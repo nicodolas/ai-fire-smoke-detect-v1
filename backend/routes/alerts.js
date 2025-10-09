@@ -21,8 +21,10 @@ router.get("/", verifyToken, async (req, res) => {
 });
 
 router.post("/", verifyToken, async (req, res) => {
-  const { cameraId,cameraName,type,location, imageUrl } = req.body;
+  const { cameraId, cameraName, type, location, imageUrl } = req.body;
+
   try {
+    // 1. Lưu alert vào Firestore
     const alertRef = await admin.firestore
       .collection("users")
       .doc(req.uid)
@@ -31,16 +33,55 @@ router.post("/", verifyToken, async (req, res) => {
         cameraId,
         cameraName,
         location,
-        type, 
+        type,
         imageUrl,
         status: "visible",
         timestamp: new Date(),
       });
-    res.json({ id: alertRef.id });
+
+    // 2. Lấy FCM token của user
+    const userDoc = await admin.firestore
+      .collection("users")
+      .doc(req.uid)
+      .get();
+    const fcmToken = userDoc.data()?.fcmToken;
+    console.log("User FCM Token:", fcmToken);
+    // 3. Nếu có token thì gửi thông báo
+    if (fcmToken) {
+      const message = {
+        notification: {
+          title: `🔥 Cảnh báo ${type === "fire" ? "cháy" : "khói"}`,
+          body: `Camera ${cameraName} tại ${location} phát hiện ${type}`,
+        },
+        data: {
+          alertId: alertRef.id,
+          cameraId,
+          cameraName,
+          type,
+          location,
+          imageUrl,
+        },
+        token: fcmToken,
+      };
+
+      await admin.messaging.send(message);
+
+      return res.status(200).json({
+        id: alertRef.id,
+        message: "Alert saved and notification sent",
+      });
+    } else {
+      return res.status(200).json({
+        id: alertRef.id,
+        message: "Alert saved but no FCM token found",
+      });
+    }
   } catch (err) {
+    console.error("❌ Error saving alert:", err);
     res.status(500).send("Error saving alert");
   }
 });
+
 // Xoá mềm 1 alert
 router.patch("/:id", verifyToken, async (req, res) => {
   const alertId = req.params.id;
@@ -63,7 +104,7 @@ router.patch("/:id", verifyToken, async (req, res) => {
 
 // Xoá mềm nhiều alerts
 router.patch("/", verifyToken, async (req, res) => {
-  const { alertIds } = req.body; // mảng id alert muốn xoá mềm
+  const { alertIds } = req.body;
 
   if (!Array.isArray(alertIds) || alertIds.length === 0) {
     return res
@@ -92,4 +133,5 @@ router.patch("/", verifyToken, async (req, res) => {
     res.status(500).send("Error disabling alerts");
   }
 });
+
 export default router;
