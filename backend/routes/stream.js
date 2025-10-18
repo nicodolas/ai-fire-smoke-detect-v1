@@ -1,69 +1,82 @@
-import express from "express";
-import { verifyToken } from "../middlewares/auth.js";
+import rtspRelay from "rtsp-relay";
 import admin from "../firebase/admin.js";
-import ffmpeg from "fluent-ffmpeg";
+import { verifyToken } from "../middlewares/auth.js";
 
-const router = express.Router();
+export default function setupStreamRoute(app) {
+  const { proxy } = rtspRelay(app);
 
-/**
- * @route GET /api/stream/:cameraId
- * @desc Stream camera RTSP → MJPEG
- * @access Private (Firebase Auth)
- */
-router.get("/:cameraId", verifyToken, async (req, res) => {
-  const { cameraId } = req.params;
+  /**
+   * 🔹 API trả wsUrl cho frontend
+   * Frontend gọi trước để lấy wsUrl
+   */
+  app.get("/api/stream/:cameraId", verifyToken, async (req, res) => {
+    const { cameraId } = req.params;
+    const userId = req.uid; // từ middleware verifyToken
 
-  try {
-    // 🔹 Lấy thông tin camera từ Firestore
-    const cameraDoc = await admin
-      .firestore
-      .collection("users")
-      .doc(req.uid)
-      .collection("cameras")
-      .doc(cameraId)
-      .get();
+    try {
+      const doc = await admin.firestore
+        .collection("users")
+        .doc(userId)
+        .collection("cameras")
+        .doc(cameraId)
+        .get();
 
-    if (!cameraDoc.exists) {
-      return res.status(404).json({ message: "Camera not found" });
+      if (!doc.exists || !doc.data().streamUrl) {
+        return res.status(404).json({
+          message: "Camera not found or missing stream URL",
+        });
+      }
+
+      // Trả wsUrl để frontend kết nối WebSocket
+      res.json({ wsUrl: `/api/stream/live/${cameraId}` });
+    } catch (err) {
+      console.error("🔥 Error fetching camera stream URL:", err);
+      res.status(500).json({ message: "Error fetching camera stream" });
+    }
+  });
+
+  /**
+   * 🔹 WebSocket route: RTSP → WS
+   * Frontend connect: ws://localhost:3000/api/stream/live/:cameraId?token=<firebaseToken>
+   */
+  app.ws("/api/stream/live/:cameraId", async (ws, req) => {
+    const { cameraId } = req.params;
+    const token = req.query.token;
+
+    if (!token) {
+      ws.close();
+      console.warn("❌ WS connection rejected: missing token");
+      return;
     }
 
-    const { streamUrl, cameraName } = cameraDoc.data();
-    if (!streamUrl) {
-      return res.status(400).json({ message: "Camera stream URL not found" });
+    try {
+      // Xác thực token với Firebase
+      const decoded = await admin.auth.verifyIdToken(token);
+      const userId = decoded.uid;
+
+      // Lấy streamUrl từ Firestore
+      const doc = await admin.firestore
+        .collection("users")
+        .doc(userId)
+        .collection("cameras")
+        .doc(cameraId)
+        .get();
+
+      if (!doc.exists || !doc.data().streamUrl) {
+        ws.close();
+        console.warn(`❌ WS connection rejected: camera ${cameraId} not found`);
+        return;
+      }
+
+      const streamUrl = doc.data().streamUrl;
+
+      // Chạy proxy RTSP → WebSocket
+      proxy({ url: streamUrl, transport: "udp" })(ws);
+
+      console.log(`📡 Streaming camera ${cameraId} for user ${userId}`);
+    } catch (err) {
+      console.error("❌ Stream relay error:", err);
+      ws.close();
     }
-
-    console.log(`🎥 Starting stream for: ${cameraName} (${cameraId})`);
-
-    // Thiết lập header để gửi MJPEG
-    res.writeHead(200, {
-      "Content-Type": "multipart/x-mixed-replace; boundary=frame",
-      "Cache-Control": "no-cache",
-      Connection: "close",
-      Pragma: "no-cache",
-    });
-
-    // 🔹 Khởi tạo FFmpeg để đọc RTSP → MJPEG
-    const command = ffmpeg(streamUrl)
-      .addOptions(["-f mjpeg", "-r 10", "-q:v 5"]) // 10fps, chất lượng trung bình
-      .outputFormat("mjpeg")
-      .on("start", () => {
-        console.log(`🔗 Connected to stream: ${streamUrl}`);
-      })
-      .on("error", (err) => {
-        console.error(`❌ Stream error (${cameraId}):`, err.message);
-        if (!res.headersSent) res.status(500).end();
-      })
-      .pipe(res, { end: true });
-
-    // 🔹 Dừng stream khi client ngắt kết nối
-    req.on("close", () => {
-      console.log(`🛑 Client disconnected from ${cameraName}`);
-      command.kill("SIGKILL");
-    });
-  } catch (err) {
-    console.error("Error streaming camera:", err);
-    res.status(500).json({ message: "Error streaming camera" });
-  }
-});
-
-export default router;
+  });
+}
