@@ -24,61 +24,88 @@ router.post("/", verifyToken, async (req, res) => {
   const { cameraId, cameraName, type, location, imageUrl } = req.body;
 
   try {
-    // 1. Lưu alert vào Firestore
-    const alertRef = await admin.firestore
-      .collection("users")
-      .doc(req.uid)
-      .collection("alerts")
-      .add({
-        cameraId,
-        cameraName,
-        location,
-        type,
-        imageUrl,
-        status: "visible",
-        timestamp: new Date(),
-      });
+    const db = admin.firestore;
 
-    // 2. Lấy FCM token của user
-    const userDoc = await admin.firestore
-      .collection("users")
-      .doc(req.uid)
-      .get();
-    const fcmToken = userDoc.data()?.fcmToken;
-    console.log("User FCM Token:", fcmToken);
-    // 3. Nếu có token thì gửi thông báo
-    if (fcmToken) {
-      const message = {
-        notification: {
-          title: `🔥 Cảnh báo ${type === "fire" ? "cháy" : "khói"}`,
-          body: `Camera ${cameraName} tại ${location} phát hiện ${type}`,
-        },
-        data: {
-          alertId: alertRef.id,
+    // 🔹 Lấy tất cả users
+    const usersSnap = await db.collection("users").get();
+    const matchedUsers = [];
+
+    // 🔹 Tìm ai có cameraId này
+    for (const userDoc of usersSnap.docs) {
+      const camDoc = await userDoc.ref
+        .collection("cameras")
+        .doc(cameraId)
+        .get();
+      if (camDoc.exists) {
+        const userData = userDoc.data();
+        matchedUsers.push({
+          uid: userDoc.id,
+          fcmToken: userData.fcmToken || null,
+        });
+      }
+    }
+
+    if (matchedUsers.length === 0) {
+      console.log("⚠️ Không có user nào sở hữu camera này.");
+      return res
+        .status(200)
+        .json({ message: "Không có người dùng nào có camera này." });
+    }
+
+    // 🔹 Gửi alert cho từng user
+    const alertPromises = matchedUsers.map(async (user) => {
+      const alertRef = await db
+        .collection("users")
+        .doc(user.uid)
+        .collection("alerts")
+        .add({
           cameraId,
           cameraName,
           type,
           location,
           imageUrl,
-        },
-        token: fcmToken,
-      };
+          status: "visible",
+          timestamp: new Date(),
+        });
 
-      await admin.messaging.send(message);
+      // 🔹 Nếu user có FCM token thì gửi thông báo
+      if (user.fcmToken) {
+        const message = {
+          notification: {
+            title: `🔥 Cảnh báo ${type === "fire" ? "cháy" : "khói"}`,
+            body: `Camera ${cameraName} tại ${location} phát hiện ${type}`,
+          },
+          data: {
+            alertId: alertRef.id,
+            cameraId,
+            cameraName,
+            type,
+            location,
+            imageUrl,
+          },
+          token: user.fcmToken,
+        };
 
-      return res.status(200).json({
-        id: alertRef.id,
-        message: "Alert saved and notification sent",
-      });
-    } else {
-      return res.status(200).json({
-        id: alertRef.id,
-        message: "Alert saved but no FCM token found",
-      });
-    }
+        await admin.messaging().send(message);
+      }
+
+      return alertRef.id;
+    });
+
+    const results = await Promise.allSettled(alertPromises);
+    const successCount = results.filter((r) => r.status === "fulfilled").length;
+
+    console.log(
+      `✅ Đã gửi alert cho ${successCount}/${matchedUsers.length} người.`
+    );
+
+    return res.status(200).json({
+      message: `Gửi cảnh báo thành công.`,
+      sentTo: successCount,
+    });
   } catch (err) {
-    console.error("❌ Error saving alert:", err);
-    res.status(500).send("Error saving alert");
+    console.error("❌ Lỗi khi lưu và gửi cảnh báo:", err);
+    res.status(500).json({ error: "Lỗi khi lưu và gửi cảnh báo." });
   }
 });
 

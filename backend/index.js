@@ -9,7 +9,7 @@ import cameraRouter from "./routes/cameras.js";
 import alertRouter from "./routes/alerts.js";
 import setupStreamRoute from "./routes/stream.js"; // ✅
 import authRouter from "./routes/auth.js";
-
+import adminRouter from "./routes/adminRoutes.js";
 dotenv.config();
 
 console.log("Cloudinary config:", {
@@ -40,7 +40,7 @@ app.use("/api/detect", detectRouter);
 app.use("/api/cameras", cameraRouter);
 app.use("/api/alerts", alertRouter);
 app.use("/api/auth", authRouter);
-
+app.use("/api/admin", adminRouter);
 // ✅ Setup RTSP stream WebSocket routes
 setupStreamRoute(app); // ⬅ chỉ gọi hàm, KHÔNG dùng app.use()
 
