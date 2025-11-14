@@ -10,13 +10,11 @@ const router = express.Router();
 router.use((req, res, next) => {
   const workerSecret = req.headers["x-worker-secret"];
 
-  // Worker gọi → bypass verifyToken
   if (workerSecret && workerSecret === process.env.WORKER_SECRET) {
     req.isWorker = true;
     return next();
   }
 
-  // User gọi → verify Firebase token
   verifyToken(req, res, next);
 });
 
@@ -56,7 +54,7 @@ router.post("/", async (req, res) => {
 
     console.log("📌 Nhận alert từ camera:", cameraId);
 
-    // Tìm tất cả user có cameraId này
+    // Tìm user sở hữu camera này
     const usersSnap = await db.collection("users").get();
     const matchedUsers = [];
 
@@ -67,22 +65,19 @@ router.post("/", async (req, res) => {
         .get();
 
       if (camDoc.exists) {
-        const data = userDoc.data();
         matchedUsers.push({
           uid: userDoc.id,
-          fcmToken: data.fcmToken || null,
+          fcmToken: userDoc.data().fcmToken || null,
         });
       }
     }
 
     if (matchedUsers.length === 0) {
-      console.log("⚠️ Không ai sở hữu camera này");
       return res
         .status(200)
         .json({ message: "Không có user nào có camera này." });
     }
 
-    // Gửi alert cho từng người
     const alertPromises = matchedUsers.map(async (user) => {
       const alertRef = await db
         .collection("users")
@@ -99,13 +94,12 @@ router.post("/", async (req, res) => {
           timestamp: new Date(),
         });
 
-      // Nếu không có FCM token → chỉ lưu alert
-      if (!user.fcmToken || user.fcmToken.length < 30) {
-        console.log(`⚠️ Token trống hoặc sai → skip user ${user.uid}`);
+      // Nếu không có token → chỉ lưu alert
+      if (!user.fcmToken || user.fcmToken.length < 10) {
+        console.log(`⚠️ Token rỗng hoặc sai → skip user ${user.uid}`);
         return alertRef.id;
       }
 
-      // Thử gửi FCM
       const message = {
         notification: {
           title: `🔥 Cảnh báo ${type === "fire" ? "cháy" : "khói"}`,
@@ -123,11 +117,10 @@ router.post("/", async (req, res) => {
       };
 
       try {
-        await admin.messaging().send(message);
+        await admin.messaging.send(message);
       } catch (err) {
         console.error("❌ Lỗi FCM:", err.message);
 
-        // Token chết → xóa khỏi Firestore
         if (err.code === "messaging/registration-token-not-registered") {
           await db.collection("users").doc(user.uid).update({ fcmToken: null });
           console.log("🔥 Token chết → xoá:", user.uid);
@@ -137,12 +130,10 @@ router.post("/", async (req, res) => {
       return alertRef.id;
     });
 
-    const results = await Promise.allSettled(alertPromises);
-    const successCount = results.filter((r) => r.status === "fulfilled").length;
+    await Promise.allSettled(alertPromises);
 
     return res.status(200).json({
       message: "Gửi cảnh báo thành công",
-      sentTo: successCount,
     });
   } catch (err) {
     console.error("❌ Lỗi xử lý alert:", err);
@@ -151,29 +142,7 @@ router.post("/", async (req, res) => {
 });
 
 /* =====================================================
-   3) XOÁ MỀM 1 ALERT
-===================================================== */
-router.patch("/:id", async (req, res) => {
-  const alertId = req.params.id;
-
-  try {
-    const alertRef = admin.firestore
-      .collection("users")
-      .doc(req.uid)
-      .collection("alerts")
-      .doc(alertId);
-
-    await alertRef.update({ status: "disabled" });
-
-    res.json({ message: "Alert disabled successfully" });
-  } catch (err) {
-    console.error(err);
-    res.status(500).send("Error disabling alert");
-  }
-});
-
-/* =====================================================
-   4) XOÁ MỀM NHIỀU ALERT
+   3) XOÁ MỀM NHIỀU ALERT
 ===================================================== */
 router.patch("/", async (req, res) => {
   const { alertIds } = req.body;
@@ -192,8 +161,7 @@ router.patch("/", async (req, res) => {
       .collection("alerts");
 
     alertIds.forEach((id) => {
-      const docRef = alertsRef.doc(id);
-      batch.update(docRef, { status: "disabled" });
+      batch.update(alertsRef.doc(id), { status: "disabled" });
     });
 
     await batch.commit();
