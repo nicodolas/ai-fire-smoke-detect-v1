@@ -4,7 +4,26 @@ import admin from "../firebase/admin.js";
 
 const router = express.Router();
 
-router.get("/", verifyToken, async (req, res) => {
+/* =====================================================
+   MIDDLEWARE: Cho phép worker gọi bằng x-worker-secret
+===================================================== */
+router.use((req, res, next) => {
+  const workerSecret = req.headers["x-worker-secret"];
+
+  // Worker gọi → bypass verifyToken
+  if (workerSecret && workerSecret === process.env.WORKER_SECRET) {
+    req.isWorker = true;
+    return next();
+  }
+
+  // User gọi → verify Firebase token
+  verifyToken(req, res, next);
+});
+
+/* =====================================================
+   1) LẤY ALERTS CỦA USER
+===================================================== */
+router.get("/", async (req, res) => {
   try {
     const snapshot = await admin.firestore
       .collection("users")
@@ -14,45 +33,56 @@ router.get("/", verifyToken, async (req, res) => {
       .get();
 
     const alerts = snapshot.docs.map((doc) => ({ id: doc.id, ...doc.data() }));
+
     res.json(alerts);
   } catch (err) {
+    console.error(err);
     res.status(500).send("Error fetching alerts");
   }
 });
 
-router.post("/", verifyToken, async (req, res) => {
+/* =====================================================
+   2) TẠO ALERT + GỬI FCM
+===================================================== */
+router.post("/", async (req, res) => {
   const { cameraId, cameraName, type, location, imageUrl } = req.body;
+
+  if (!cameraId || !type) {
+    return res.status(400).json({ error: "Missing required fields" });
+  }
 
   try {
     const db = admin.firestore;
 
-    // 🔹 Lấy tất cả users
+    console.log("📌 Nhận alert từ camera:", cameraId);
+
+    // Tìm tất cả user có cameraId này
     const usersSnap = await db.collection("users").get();
     const matchedUsers = [];
 
-    // 🔹 Tìm ai có cameraId này
     for (const userDoc of usersSnap.docs) {
       const camDoc = await userDoc.ref
         .collection("cameras")
         .doc(cameraId)
         .get();
+
       if (camDoc.exists) {
-        const userData = userDoc.data();
+        const data = userDoc.data();
         matchedUsers.push({
           uid: userDoc.id,
-          fcmToken: userData.fcmToken || null,
+          fcmToken: data.fcmToken || null,
         });
       }
     }
 
     if (matchedUsers.length === 0) {
-      console.log("⚠️ Không có user nào sở hữu camera này.");
+      console.log("⚠️ Không ai sở hữu camera này");
       return res
         .status(200)
-        .json({ message: "Không có người dùng nào có camera này." });
+        .json({ message: "Không có user nào có camera này." });
     }
 
-    // 🔹 Gửi alert cho từng user
+    // Gửi alert cho từng người
     const alertPromises = matchedUsers.map(async (user) => {
       const alertRef = await db
         .collection("users")
@@ -61,32 +91,47 @@ router.post("/", verifyToken, async (req, res) => {
         .add({
           cameraId,
           cameraName,
-          type,
           location,
+          type,
           imageUrl,
           status: "visible",
+          isRead: false,
           timestamp: new Date(),
         });
 
-      // 🔹 Nếu user có FCM token thì gửi thông báo
-      if (user.fcmToken) {
-        const message = {
-          notification: {
-            title: `🔥 Cảnh báo ${type === "fire" ? "cháy" : "khói"}`,
-            body: `Camera ${cameraName} tại ${location} phát hiện ${type}`,
-          },
-          data: {
-            alertId: alertRef.id,
-            cameraId,
-            cameraName,
-            type,
-            location,
-            imageUrl,
-          },
-          token: user.fcmToken,
-        };
+      // Nếu không có FCM token → chỉ lưu alert
+      if (!user.fcmToken || user.fcmToken.length < 30) {
+        console.log(`⚠️ Token trống hoặc sai → skip user ${user.uid}`);
+        return alertRef.id;
+      }
 
+      // Thử gửi FCM
+      const message = {
+        notification: {
+          title: `🔥 Cảnh báo ${type === "fire" ? "cháy" : "khói"}`,
+          body: `Camera ${cameraName} tại ${location} phát hiện ${type}`,
+        },
+        data: {
+          alertId: alertRef.id,
+          cameraId,
+          cameraName,
+          type,
+          location,
+          imageUrl,
+        },
+        token: user.fcmToken,
+      };
+
+      try {
         await admin.messaging().send(message);
+      } catch (err) {
+        console.error("❌ Lỗi FCM:", err.message);
+
+        // Token chết → xóa khỏi Firestore
+        if (err.code === "messaging/registration-token-not-registered") {
+          await db.collection("users").doc(user.uid).update({ fcmToken: null });
+          console.log("🔥 Token chết → xoá:", user.uid);
+        }
       }
 
       return alertRef.id;
@@ -95,22 +140,20 @@ router.post("/", verifyToken, async (req, res) => {
     const results = await Promise.allSettled(alertPromises);
     const successCount = results.filter((r) => r.status === "fulfilled").length;
 
-    console.log(
-      `✅ Đã gửi alert cho ${successCount}/${matchedUsers.length} người.`
-    );
-
     return res.status(200).json({
-      message: `Gửi cảnh báo thành công.`,
+      message: "Gửi cảnh báo thành công",
       sentTo: successCount,
     });
   } catch (err) {
-    console.error("❌ Lỗi khi lưu và gửi cảnh báo:", err);
-    res.status(500).json({ error: "Lỗi khi lưu và gửi cảnh báo." });
+    console.error("❌ Lỗi xử lý alert:", err);
+    res.status(500).json({ error: "Lỗi xử lý alert" });
   }
 });
 
-// Xoá mềm 1 alert
-router.patch("/:id", verifyToken, async (req, res) => {
+/* =====================================================
+   3) XOÁ MỀM 1 ALERT
+===================================================== */
+router.patch("/:id", async (req, res) => {
   const alertId = req.params.id;
 
   try {
@@ -129,8 +172,10 @@ router.patch("/:id", verifyToken, async (req, res) => {
   }
 });
 
-// Xoá mềm nhiều alerts
-router.patch("/", verifyToken, async (req, res) => {
+/* =====================================================
+   4) XOÁ MỀM NHIỀU ALERT
+===================================================== */
+router.patch("/", async (req, res) => {
   const { alertIds } = req.body;
 
   if (!Array.isArray(alertIds) || alertIds.length === 0) {
@@ -141,7 +186,6 @@ router.patch("/", verifyToken, async (req, res) => {
 
   try {
     const batch = admin.firestore.batch();
-
     const alertsRef = admin.firestore
       .collection("users")
       .doc(req.uid)

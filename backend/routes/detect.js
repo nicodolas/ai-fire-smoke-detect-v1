@@ -1,97 +1,120 @@
 import express from "express";
-import multer from "multer";
 import path from "path";
-import { fileURLToPath } from "url";
 import fs from "fs";
 import axios from "axios";
 import FormData from "form-data";
+import { fileURLToPath } from "url";
+
 import { uploadImageToCloudinary } from "../utils/uploadImage.js";
-import { verifyToken } from "../middlewares/auth.js"; // Middleware verifyToken
+import { verifyToken } from "../middlewares/auth.js";
+import { broadcastAlertToCameraUsers } from "../utils/alertsSocket.js";
 
 const router = express.Router();
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-// Multer lưu ảnh tạm
-const upload = multer({ dest: path.join(__dirname, "../uploads") });
-
-// URL Python detector service
 const DETECTOR_URL = process.env.DETECTOR_URL || "http://localhost:8000/detect";
-
-// URL API alert Firestore
 const ALERT_API = process.env.ALERT_API || "http://localhost:3000/api/alerts";
 
-/**
- * POST /detect
- * Body: image file + cameraId, cameraName, location
- * Header: Authorization: Bearer <firebase_token>
- */
-router.post("/", verifyToken, upload.single("image"), async (req, res) => {
-  if (!req.file)
-    return res.status(400).json({ error: "No image file uploaded" });
+// Ensure uploads folder exists
+const UPLOAD_DIR = path.join(__dirname, "../uploads");
+if (!fs.existsSync(UPLOAD_DIR)) fs.mkdirSync(UPLOAD_DIR);
 
-  const filePath = req.file.path;
-  const { cameraId, cameraName, location } = req.body;
-  const authHeader = req.headers.authorization; // Firebase token
-
+router.post("/", verifyToken, async (req, res) => {
   try {
-    // 1️⃣ Gửi ảnh sang Python detector
+    // MUST HAVE express-fileupload enabled in index.js
+    if (!req.files || !req.files.image) {
+      return res.status(400).json({ error: "No image uploaded" });
+    }
+
+    if (!req.body) {
+      return res.status(400).json({ error: "Missing metadata" });
+    }
+
+    const { cameraId, cameraName, location } = req.body;
+    const authHeader = req.headers.authorization;
+
+    if (!cameraId) {
+      return res.status(400).json({ error: "Missing cameraId" });
+    }
+
+    // Raw buffer from worker
+    const imageBuffer = req.files.image.data;
+
+    // Save temporary file
+    const fileName = Date.now() + ".jpg";
+    const filePath = path.join(UPLOAD_DIR, fileName);
+    fs.writeFileSync(filePath, imageBuffer);
+
+    // Forward file to Python detector
     const formData = new FormData();
     formData.append("image", fs.createReadStream(filePath));
 
-    const response = await axios.post(DETECTOR_URL, formData, {
+    const detectorRes = await axios.post(DETECTOR_URL, formData, {
       headers: formData.getHeaders(),
       timeout: 10000,
     });
 
-    const result = response.data;
+    const result = detectorRes.data;
 
-    // 2️⃣ Trả ngay kết quả detect cho client
+    // Send detect result immediately
     res.json(result);
 
-    // 3️⃣ Nếu phát hiện fire/smoke → upload Cloudinary + gọi alert API
-    if (result.fire_detected && ["fire", "smoke"].includes(result.class)) {
+    const isAlert =
+      result.fire_detected && ["fire", "smoke"].includes(result.class);
+
+    // Phase 1 — early alert without image
+    if (isAlert) {
+      broadcastAlertToCameraUsers(cameraId, {
+        type: result.class,
+        cameraId,
+        cameraName,
+        location,
+        confidence: result.confidence || null,
+        timestamp: Date.now(),
+        imageUrl: null,
+        isEarly: true,
+      });
+    }
+
+    // Phase 2 — upload image, save alert, push full alert
+    if (isAlert) {
       (async () => {
         try {
-          const type = result.class; // "fire" hoặc "smoke"
-          const cloudUrl = await uploadImageToCloudinary(filePath, "alerts");
-          console.log("✅ Uploaded to Cloudinary:", cloudUrl);
+          const type = result.class;
 
-          // Gọi API alert Firestore, backend alert route sẽ dùng req.uid từ verifyToken
+          // Upload to Cloudinary
+          const cloudUrl = await uploadImageToCloudinary(filePath, "alerts");
+         // console.log("cloudUrl:", cloudUrl);
+          // Save alert to DB (via ALERT_API)
           await axios.post(
             ALERT_API,
             { cameraId, cameraName, location, type, imageUrl: cloudUrl },
-            { headers: { Authorization: authHeader } }
+            { headers: { "x-worker-secret": process.env.WORKER_SECRET } }
           );
 
-          console.log("✅ Alert saved successfully");
-        } catch (err) {
-          console.error("⚠️ Upload/Alert failed:", err.message);
-        } finally {
-          fs.unlink(filePath, (unlinkErr) => {
-            if (unlinkErr)
-              console.error("⚠️ Failed to delete temp file:", unlinkErr);
+          // Full alert
+          broadcastAlertToCameraUsers(cameraId, {
+            type,
+            cameraId,
+            cameraName,
+            location,
+            confidence: result.confidence || null,
+            timestamp: Date.now(),
+            imageUrl: cloudUrl,
+            isEarly: false,
           });
+        } catch (err) {
+          console.error("Alert handling failed:", err.message);
+        } finally {
+          fs.unlink(filePath, () => {});
         }
       })();
     } else {
-      // Nếu không phải fire/smoke → xóa file tạm luôn
-      fs.unlink(filePath, (unlinkErr) => {
-        if (unlinkErr)
-          console.error("⚠️ Failed to delete temp file:", unlinkErr);
-      });
+      fs.unlink(filePath, () => {}); // not an alert → delete temp file
     }
   } catch (err) {
-    console.error("❌ Detector service error:", err.message);
-
-    if (err.response) {
-      res.status(err.response.status).json(err.response.data);
-    } else {
-      res.status(500).json({ error: "Failed to call detector service" });
-    }
-
-    fs.unlink(filePath, (unlinkErr) => {
-      if (unlinkErr) console.error("⚠️ Failed to delete temp file:", unlinkErr);
-    });
+    console.error("Detector error:", err);
+    res.status(500).json({ error: "Detector error" });
   }
 });
 
