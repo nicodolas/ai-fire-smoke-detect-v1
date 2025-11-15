@@ -5,3 +5,4 @@ node_modules/
 backend/serviceAccountKey.json
 
 backend/test/img/test_webcam/
+backend/uploads/
