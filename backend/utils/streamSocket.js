@@ -5,49 +5,60 @@ export function createMjpegStream(streamUrl, res) {
     "Content-Type": "multipart/x-mixed-replace; boundary=frame",
     "Cache-Control": "no-cache",
     Pragma: "no-cache",
-    Connection: "close",
   });
 
   const isRtsp = streamUrl.startsWith("rtsp://");
-  const args = [];
+  const isHls = streamUrl.includes(".m3u8");
 
-  if (isRtsp) args.push("-rtsp_transport", "udp");
+  const args = ["-nostdin", "-hide_banner", "-loglevel", "error"];
+
+  if (isRtsp) {
+    args.push("-rtsp_transport", "udp");
+    args.push("-fflags", "nobuffer", "-flags", "low_delay");
+  }
+
+  if (isHls) {
+    args.push("-timeout", "5000000"); // 5s
+  }
 
   args.push(
-    "-fflags",
-    "nobuffer",
-    "-flags",
-    "low_delay",
-    "-analyzeduration",
-    "0",
-    "-probesize",
-    "32",
     "-i",
     streamUrl,
+    "-vf",
+    "fps=12,scale=720:-1",
     "-an",
     "-f",
     "image2pipe",
-    "-q:v",
-    "5",
-    "-vf",
-    "scale=720:-1",
+    "-vcodec",
+    "mjpeg",
     "-"
   );
 
   const ff = spawn("ffmpeg", args, {
     windowsHide: true,
-    detached: false,
     stdio: ["ignore", "pipe", "pipe"],
   });
 
+  let buffer = Buffer.alloc(0);
+
   ff.stdout.on("data", (chunk) => {
-    res.write(`--frame\r\nContent-Type: image/jpeg\r\n\r\n`);
-    res.write(chunk);
-    res.write("\r\n");
+    buffer = Buffer.concat([buffer, chunk]);
+
+    let start = buffer.indexOf(Buffer.from([0xff, 0xd8]));
+    let end = buffer.indexOf(Buffer.from([0xff, 0xd9]), start + 2);
+
+    while (start !== -1 && end !== -1) {
+      const jpeg = buffer.slice(start, end + 2);
+      buffer = buffer.slice(end + 2);
+
+      res.write(`--frame\r\nContent-Type: image/jpeg\r\n\r\n`);
+      res.write(jpeg);
+      res.write("\r\n");
+
+      start = buffer.indexOf(Buffer.from([0xff, 0xd8]));
+      end = buffer.indexOf(Buffer.from([0xff, 0xd9]), start + 2);
+    }
   });
 
-  ff.stderr.on("data", (data) => {});
-
-  ff.on("close", () => res.end());
   res.on("close", () => ff.kill("SIGKILL"));
 }

@@ -3,12 +3,90 @@ import admin from "../firebase/admin.js";
 import { spawn } from "child_process";
 
 const router = express.Router();
+const streams = {};
+const FPS = Number(process.env.STREAM_FPS || 5);
+
+function detectType(url) {
+  const u = url.toLowerCase();
+  if (u.startsWith("rtsp://")) return "rtsp";
+  if (u.includes(".m3u8")) return "hls";
+  if (u.startsWith("http://") || u.startsWith("https://")) return "http";
+  return "unknown";
+}
+
+function startFFmpeg(cameraId, streamUrl) {
+  const type = detectType(streamUrl);
+
+  let args = ["-nostdin", "-hide_banner", "-loglevel", "warning"];
+
+  if (type === "rtsp") {
+    args.push("-rtsp_transport", "tcp");
+  }
+
+  args.push(
+    "-i",
+    streamUrl,
+    "-vf",
+    `fps=${FPS}`,
+    "-an",
+    "-f",
+    "image2pipe",
+    "-vcodec",
+    "mjpeg",
+    "-"
+  );
+
+  const ff = spawn("ffmpeg", args, {
+    windowsHide: true,
+    detached: false,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  streams[cameraId] = {
+    ffmpeg: ff,
+    buffer: Buffer.alloc(0),
+    lastFrame: null,
+    lastUpdate: Date.now(),
+    restarting: false,
+  };
+
+  const state = streams[cameraId];
+
+  ff.stdout.on("data", (chunk) => {
+    state.buffer = Buffer.concat([state.buffer, chunk]);
+
+    let start = state.buffer.indexOf(Buffer.from([0xff, 0xd8]));
+    let end = state.buffer.indexOf(Buffer.from([0xff, 0xd9]), start + 2);
+
+    while (start !== -1 && end !== -1) {
+      state.lastFrame = state.buffer.slice(start, end + 2);
+      state.lastUpdate = Date.now();
+      state.buffer = state.buffer.slice(end + 2);
+
+      start = state.buffer.indexOf(Buffer.from([0xff, 0xd8]));
+      end = state.buffer.indexOf(Buffer.from([0xff, 0xd9]), start + 2);
+    }
+  });
+
+  ff.stderr.on("data", (c) => {
+    const s = c.toString().toLowerCase();
+    if (s.includes("error") || s.includes("failed")) {
+      console.error(`ffmpeg [${cameraId}]:`, s);
+    }
+  });
+
+  ff.on("exit", () => {
+    if (!state.restarting) {
+      state.restarting = true;
+      setTimeout(() => startFFmpeg(cameraId, streamUrl), 1500);
+    }
+  });
+}
 
 router.get("/:cameraId", async (req, res) => {
   try {
     const cameraId = req.params.cameraId;
 
-    // Lấy thông tin camera
     const snap = await admin.firestore
       .collection("users")
       .doc(process.env.ADMIN_UID)
@@ -19,50 +97,22 @@ router.get("/:cameraId", async (req, res) => {
     if (!snap.exists) return res.status(404).send("Camera not found");
 
     const { streamUrl } = snap.data();
+    if (!streamUrl) return res.status(400).send("No streamUrl");
 
-    // Tự detect kiểu stream dựa vào URL
-    const isRtsp = streamUrl.startsWith("rtsp://");
-
-    // Tạo args cho ffmpeg
-    const args = [];
-    if (isRtsp) {
-      args.push("-rtsp_transport", "udp");
+    if (!streams[cameraId] || !streams[cameraId].ffmpeg) {
+      startFFmpeg(cameraId, streamUrl);
     }
-    args.push("-i", streamUrl, "-frames:v", "1", "-f", "image2", "-");
 
-    // Spawn ffmpeg
-    const ff = spawn("ffmpeg", args, {
-      windowsHide: true,
-      detached: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const state = streams[cameraId];
+    const warmup = 5000;
 
-    let chunks = [];
-    let ffError = [];
+    if (!state.lastFrame || Date.now() - state.lastUpdate > warmup) {
+      return res.status(503).send("Camera warming up");
+    }
 
-    ff.stdout.on("data", (c) => chunks.push(c));
-    ff.stderr.on("data", (c) => ffError.push(c.toString()));
-
-    // Timeout 5s để tránh treo ffmpeg
-    const timer = setTimeout(() => {
-      ff.kill("SIGKILL");
-      console.error("❌ FFmpeg timeout:", cameraId);
-      return res.status(504).send("FFmpeg timeout");
-    }, 5000);
-
-    ff.on("exit", () => {
-      clearTimeout(timer);
-
-      if (chunks.length === 0) {
-        console.error("❌ FFmpeg failed:", ffError.join(""));
-        return res.status(500).send("FFmpeg error");
-      }
-
-      res.set("Content-Type", "image/jpeg");
-      res.send(Buffer.concat(chunks));
-    });
+    res.set("Content-Type", "image/jpeg");
+    res.send(state.lastFrame);
   } catch (err) {
-    console.error("❌ Snapshot error:", err);
     res.status(500).send("Server error");
   }
 });
