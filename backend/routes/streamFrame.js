@@ -17,15 +17,41 @@ function detectType(url) {
 function startFFmpeg(cameraId, streamUrl) {
   const type = detectType(streamUrl);
 
-  let args = ["-nostdin", "-hide_banner", "-loglevel", "warning"];
+  let args = [
+    "-nostdin",
+    "-hide_banner",
+    "-loglevel",
+    "warning",
 
-  if (type === "rtsp") {
-    args.push("-rtsp_transport", "tcp");
-  }
+  
+    ...(type === "rtsp"
+      ? [
+          "-rtsp_transport",
+          "tcp",
+          "-fflags",
+          "+genpts",
+          "-flags",
+          "low_delay",
+          "-use_wallclock_as_timestamps",
+          "1",
+          "-reorder_queue_size",
+          "0",
+          "-max_delay",
+          "500000", // 500 ms
+          "-rw_timeout",
+          "5000000", // 5s
+          "-timeout",
+          "5000000", // 5s
+          "-err_detect",
+          "ignore_err",
+          "-fflags",
+          "+discardcorrupt",
+        ]
+      : []),
 
-  args.push(
     "-i",
     streamUrl,
+
     "-vf",
     `fps=${FPS}`,
     "-an",
@@ -33,8 +59,8 @@ function startFFmpeg(cameraId, streamUrl) {
     "image2pipe",
     "-vcodec",
     "mjpeg",
-    "-"
-  );
+    "-",
+  ];
 
   const ff = spawn("ffmpeg", args, {
     windowsHide: true,
@@ -70,7 +96,7 @@ function startFFmpeg(cameraId, streamUrl) {
 
   ff.stderr.on("data", (c) => {
     const s = c.toString().toLowerCase();
-    if (s.includes("error") || s.includes("failed")) {
+    if (s.includes("error") || s.includes("fail") || s.includes("invalid")) {
       console.error(`ffmpeg [${cameraId}]:`, s);
     }
   });
@@ -78,6 +104,7 @@ function startFFmpeg(cameraId, streamUrl) {
   ff.on("exit", () => {
     if (!state.restarting) {
       state.restarting = true;
+      console.log(`🔄 Restarting FFmpeg for camera ${cameraId}`);
       setTimeout(() => startFFmpeg(cameraId, streamUrl), 1500);
     }
   });
@@ -99,13 +126,14 @@ router.get("/:cameraId", async (req, res) => {
     const { streamUrl } = snap.data();
     if (!streamUrl) return res.status(400).send("No streamUrl");
 
+    // Start FFmpeg if not running
     if (!streams[cameraId] || !streams[cameraId].ffmpeg) {
       startFFmpeg(cameraId, streamUrl);
     }
 
     const state = streams[cameraId];
-    const warmup = 5000;
 
+    const warmup = 5000;
     if (!state.lastFrame || Date.now() - state.lastUpdate > warmup) {
       return res.status(503).send("Camera warming up");
     }
@@ -113,6 +141,7 @@ router.get("/:cameraId", async (req, res) => {
     res.set("Content-Type", "image/jpeg");
     res.send(state.lastFrame);
   } catch (err) {
+    console.error(err);
     res.status(500).send("Server error");
   }
 });

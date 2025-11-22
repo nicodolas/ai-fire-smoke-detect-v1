@@ -8,8 +8,8 @@ dotenv.config({ path: path.resolve(process.cwd(), ".env") });
 
 // ================= ENV =================
 const BACKEND = process.env.BACKEND_URL || "http://localhost:3000";
-const ADMIN_UID = process.env.ADMIN_UID;
-const WORKER_SECRET = process.env.WORKER_SECRET;
+const ADMIN_UID = process.env.ADMIN_UID||"Xs06tWhNvTYnKbKzoY3W1zdaB2F2";
+const WORKER_SECRET = process.env.WORKER_SECRET||"123456";
 const FRAME_INTERVAL = Number(process.env.FRAME_INTERVAL || 1000);
 
 if (!WORKER_SECRET) {

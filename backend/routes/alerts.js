@@ -1,6 +1,7 @@
 import express from "express";
 import { verifyToken } from "../middlewares/auth.js";
 import admin from "../firebase/admin.js";
+import { broadcastAlertToCameraUsers } from "../utils/alertsSocket.js";
 
 const router = express.Router();
 
@@ -40,7 +41,7 @@ router.get("/", async (req, res) => {
 });
 
 /* =====================================================
-   2) TẠO ALERT + GỬI FCM
+   2) TẠO ALERT + GỬI FCM + BROADCAST WS
 ===================================================== */
 router.post("/", async (req, res) => {
   const { cameraId, cameraName, type, location, imageUrl } = req.body;
@@ -78,6 +79,7 @@ router.post("/", async (req, res) => {
         .json({ message: "Không có user nào có camera này." });
     }
 
+    // Tạo alert + gửi FCM + gửi WS cho TỪNG user
     const alertPromises = matchedUsers.map(async (user) => {
       const alertRef = await db
         .collection("users")
@@ -94,7 +96,21 @@ router.post("/", async (req, res) => {
           timestamp: new Date(),
         });
 
-      // Nếu không có token → chỉ lưu alert
+      // ============================
+      //   GỬI REAL-TIME WEBSOCKET
+      // ============================
+      broadcastAlertToCameraUsers(cameraId, {
+        type,
+        cameraId,
+        cameraName,
+        location,
+        imageUrl,
+        videoUrl: null,
+        timestamp: Date.now(),
+        isEarly: false,
+      });
+
+      // Nếu user không có FCM token thì bỏ qua FCM
       if (!user.fcmToken || user.fcmToken.length < 10) {
         console.log(`⚠️ Token rỗng hoặc sai → skip user ${user.uid}`);
         return alertRef.id;
@@ -142,7 +158,7 @@ router.post("/", async (req, res) => {
 });
 
 /* =====================================================
-   3) XOÁ MỀM NHIỀU ALERT
+   3) XOÁ MỀM NHIỀU ALERT (status = disabled)
 ===================================================== */
 router.patch("/", async (req, res) => {
   const { alertIds } = req.body;
