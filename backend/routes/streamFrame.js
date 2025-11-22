@@ -3,58 +3,28 @@ import admin from "../firebase/admin.js";
 import { spawn } from "child_process";
 
 const router = express.Router();
-const streams = {};
-const FPS = Number(process.env.STREAM_FPS || 5);
+const workerStreams = {}; // Tách riêng với frontend streams
 
-function detectType(url) {
-  const u = url.toLowerCase();
-  if (u.startsWith("rtsp://")) return "rtsp";
-  if (u.includes(".m3u8")) return "hls";
-  if (u.startsWith("http://") || u.startsWith("https://")) return "http";
-  return "unknown";
-}
+// FFmpeg worker chạy FPS thấp để giảm tải CPU
+const WORKER_FPS = 2;
 
-function startFFmpeg(cameraId, streamUrl) {
-  const type = detectType(streamUrl);
+// JPEG rỗng fallback
+const EMPTY_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
 
-  let args = [
-    "-nostdin",
-    "-hide_banner",
+function startWorkerFFmpeg(cameraId, streamUrl) {
+  console.log(`▶ Worker FFmpeg START for ${cameraId} — URL = ${streamUrl}`);
+
+  const args = [
     "-loglevel",
-    "warning",
+    "error",
 
-  
-    ...(type === "rtsp"
-      ? [
-          "-rtsp_transport",
-          "tcp",
-          "-fflags",
-          "+genpts",
-          "-flags",
-          "low_delay",
-          "-use_wallclock_as_timestamps",
-          "1",
-          "-reorder_queue_size",
-          "0",
-          "-max_delay",
-          "500000", // 500 ms
-          "-rw_timeout",
-          "5000000", // 5s
-          "-timeout",
-          "5000000", // 5s
-          "-err_detect",
-          "ignore_err",
-          "-fflags",
-          "+discardcorrupt",
-        ]
-      : []),
+    "-rtsp_transport",
+    "udp",
 
     "-i",
     streamUrl,
-
     "-vf",
-    `fps=${FPS}`,
-    "-an",
+    `fps=${WORKER_FPS}`,
     "-f",
     "image2pipe",
     "-vcodec",
@@ -62,87 +32,86 @@ function startFFmpeg(cameraId, streamUrl) {
     "-",
   ];
 
-  const ff = spawn("ffmpeg", args, {
-    windowsHide: true,
-    detached: false,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const ff = spawn("ffmpeg", args);
 
-  streams[cameraId] = {
+  workerStreams[cameraId] = {
     ffmpeg: ff,
     buffer: Buffer.alloc(0),
     lastFrame: null,
-    lastUpdate: Date.now(),
-    restarting: false,
   };
 
-  const state = streams[cameraId];
+  const state = workerStreams[cameraId];
+
+  // 🟥 LOG lỗi FFmpeg (quan trọng nhất)
+  ff.stderr.on("data", (d) => {
+    console.error(`[worker-ffmpeg ${cameraId}]`, d.toString());
+  });
 
   ff.stdout.on("data", (chunk) => {
     state.buffer = Buffer.concat([state.buffer, chunk]);
 
-    let start = state.buffer.indexOf(Buffer.from([0xff, 0xd8]));
-    let end = state.buffer.indexOf(Buffer.from([0xff, 0xd9]), start + 2);
+    const SOI = state.buffer.indexOf(Buffer.from([0xff, 0xd8]));
+    const EOI = state.buffer.indexOf(Buffer.from([0xff, 0xd9]), SOI + 2);
 
-    while (start !== -1 && end !== -1) {
-      state.lastFrame = state.buffer.slice(start, end + 2);
-      state.lastUpdate = Date.now();
-      state.buffer = state.buffer.slice(end + 2);
+    if (SOI !== -1 && EOI !== -1) {
+      state.lastFrame = state.buffer.slice(SOI, EOI + 2);
+      state.buffer = state.buffer.slice(EOI + 2);
+    }
 
-      start = state.buffer.indexOf(Buffer.from([0xff, 0xd8]));
-      end = state.buffer.indexOf(Buffer.from([0xff, 0xd9]), start + 2);
+    if (state.buffer.length > 1024 * 1024) {
+      console.warn(`[worker-ffmpeg ${cameraId}] buffer reset (too large)`);
+      state.buffer = Buffer.alloc(0);
     }
   });
 
-  ff.stderr.on("data", (c) => {
-    const s = c.toString().toLowerCase();
-    if (s.includes("error") || s.includes("fail") || s.includes("invalid")) {
-      console.error(`ffmpeg [${cameraId}]:`, s);
-    }
-  });
-
-  ff.on("exit", () => {
-    if (!state.restarting) {
-      state.restarting = true;
-      console.log(`🔄 Restarting FFmpeg for camera ${cameraId}`);
-      setTimeout(() => startFFmpeg(cameraId, streamUrl), 1500);
-    }
+  ff.on("exit", (code, signal) => {
+    console.log(
+      `🔄 Worker FFmpeg EXIT for ${cameraId} — code: ${code}, signal: ${signal}`
+    );
+    delete workerStreams[cameraId];
   });
 }
 
 router.get("/:cameraId", async (req, res) => {
   try {
-    const cameraId = req.params.cameraId;
+    const camId = req.params.cameraId;
 
     const snap = await admin.firestore
       .collection("users")
       .doc(process.env.ADMIN_UID)
       .collection("cameras")
-      .doc(cameraId)
+      .doc(camId)
       .get();
 
     if (!snap.exists) return res.status(404).send("Camera not found");
 
     const { streamUrl } = snap.data();
-    if (!streamUrl) return res.status(400).send("No streamUrl");
 
-    // Start FFmpeg if not running
-    if (!streams[cameraId] || !streams[cameraId].ffmpeg) {
-      startFFmpeg(cameraId, streamUrl);
+    // Nếu chưa có FFmpeg worker thì tạo mới
+    if (!workerStreams[camId]) {
+      console.log(`⚙️ Creating FFmpeg worker for ${camId}`);
+      startWorkerFFmpeg(camId, streamUrl);
+
+      res.set("Content-Type", "image/jpeg");
+      return res.send(EMPTY_JPEG);
     }
 
-    const state = streams[cameraId];
+    const state = workerStreams[camId];
 
-    const warmup = 5000;
-    if (!state.lastFrame || Date.now() - state.lastUpdate > warmup) {
-      return res.status(503).send("Camera warming up");
+    // Nếu chưa có frame
+    if (!state.lastFrame) {
+      console.log(`⏳ Worker waiting first frame: ${camId}`);
+      res.set("Content-Type", "image/jpeg");
+      return res.send(EMPTY_JPEG);
     }
 
+    // Trả frame cho worker
     res.set("Content-Type", "image/jpeg");
     res.send(state.lastFrame);
   } catch (err) {
-    console.error(err);
-    res.status(500).send("Server error");
+    console.error("❌ Worker Stream error:", err);
+    res.set("Content-Type", "image/jpeg");
+    res.send(EMPTY_JPEG);
   }
 });
 
