@@ -87,4 +87,34 @@ router.delete("/:cameraId", verifyToken, async (req, res) => {
   }
 });
 
+// 🔹 GET lấy RTSP URL của một camera theo ID (cho VLC)
+router.get("/:cameraId/rtsp", verifyToken, async (req, res) => {
+  const { cameraId } = req.params;
+  
+  try {
+    const cameraDoc = await admin.firestore
+      .collection("users")
+      .doc(req.uid)
+      .collection("cameras")
+      .doc(cameraId)
+      .get();
+    
+    if (!cameraDoc.exists) {
+      return res.status(404).json({ error: "Camera not found" });
+    }
+    
+    const { streamUrl, cameraName, location } = cameraDoc.data();
+    
+    res.json({
+      id: cameraId,
+      cameraName,
+      location,
+      rtspUrl: streamUrl, // RTSP URL để VLC stream
+    });
+  } catch (err) {
+    console.error("Error fetching camera RTSP:", err);
+    res.status(500).send("Error fetching camera RTSP");
+  }
+});
+
 export default router;

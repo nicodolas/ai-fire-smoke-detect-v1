@@ -15,11 +15,11 @@ function startWorkerFFmpeg(cameraId, streamUrl) {
   console.log(`▶ Worker FFmpeg START for ${cameraId} — URL = ${streamUrl}`);
 
   const args = [
-    "-loglevel",
-    "error",
-
     "-rtsp_transport",
-    "udp",
+    "udp", // Camera chỉ hỗ trợ UDP (đã test)
+
+    "-timeout",
+    "10000000",
 
     "-i",
     streamUrl,
@@ -32,6 +32,8 @@ function startWorkerFFmpeg(cameraId, streamUrl) {
     "-",
   ];
 
+  console.log(`🔧 FFmpeg command: ffmpeg ${args.join(' ')}`);
+
   const ff = spawn("ffmpeg", args);
 
   workerStreams[cameraId] = {
@@ -42,12 +44,18 @@ function startWorkerFFmpeg(cameraId, streamUrl) {
 
   const state = workerStreams[cameraId];
 
-  // 🟥 LOG lỗi FFmpeg (quan trọng nhất)
+  // 🟥 LOG lỗi FFmpeg
   ff.stderr.on("data", (d) => {
-    console.error(`[worker-ffmpeg ${cameraId}]`, d.toString());
+    const msg = d.toString();
+    // Chỉ log lỗi quan trọng, bỏ qua warning
+    if (msg.includes('Error') || msg.includes('error') || msg.includes('Failed')) {
+      console.error(`[worker-ffmpeg ${cameraId} STDERR]`, msg);
+    }
   });
 
   ff.stdout.on("data", (chunk) => {
+    console.log(`✅ [worker-ffmpeg ${cameraId}] Received ${chunk.length} bytes`);
+    
     state.buffer = Buffer.concat([state.buffer, chunk]);
 
     const SOI = state.buffer.indexOf(Buffer.from([0xff, 0xd8]));
@@ -56,6 +64,7 @@ function startWorkerFFmpeg(cameraId, streamUrl) {
     if (SOI !== -1 && EOI !== -1) {
       state.lastFrame = state.buffer.slice(SOI, EOI + 2);
       state.buffer = state.buffer.slice(EOI + 2);
+      console.log(`🖼️ [worker-ffmpeg ${cameraId}] Frame extracted: ${state.lastFrame.length} bytes`);
     }
 
     if (state.buffer.length > 1024 * 1024) {
@@ -69,6 +78,10 @@ function startWorkerFFmpeg(cameraId, streamUrl) {
       `🔄 Worker FFmpeg EXIT for ${cameraId} — code: ${code}, signal: ${signal}`
     );
     delete workerStreams[cameraId];
+  });
+
+  ff.on("error", (err) => {
+    console.error(`❌ [worker-ffmpeg ${cameraId}] Spawn error:`, err);
   });
 }
 

@@ -16,6 +16,7 @@ import streamRoute from "./routes/stream.js"; // MJPEG stream (HTTP)
 import streamFrameRoute from "./routes/streamFrame.js"; // Frame cho worker
 import fileUpload from "express-fileupload";
 
+
 dotenv.config();
 
 // Init
@@ -51,6 +52,7 @@ app.use("/api/admin", adminRouter);
 // STREAM ROUTES (luồng mới)
 app.use("/api/stream", streamRoute); // MJPEG → Frontend xem live
 app.use("/api/stream-frame", streamFrameRoute); // Worker lấy frame từ backend
+
 
 // Không dùng WS stream nữa → xóa setupStreamRoute
 

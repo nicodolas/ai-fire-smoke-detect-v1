@@ -5,9 +5,11 @@ import { createMjpegStream } from "../utils/streamSocket.js";
 const router = express.Router();
 
 router.get("/:cameraId", async (req, res) => {
+  // Lấy token Firebase từ query string
   const token = req.query?.token;
   if (!token) return res.status(403).send("Missing token");
 
+  // Xác thực token, lấy UID của người dùng
   let uid;
   try {
     const decoded = await admin.auth.verifyIdToken(token);
@@ -16,6 +18,7 @@ router.get("/:cameraId", async (req, res) => {
     return res.status(403).send("Invalid token");
   }
 
+  // Lấy thông tin camera từ Firestore của người dùng
   const camDoc = await admin.firestore
     .collection("users")
     .doc(uid)
@@ -25,7 +28,10 @@ router.get("/:cameraId", async (req, res) => {
 
   if (!camDoc.exists) return res.status(404).send("Camera not found");
 
+  // URL RTSP/HLS của camera
   const { streamUrl } = camDoc.data();
+
+  // Gửi MJPEG stream tới client
   createMjpegStream(streamUrl, res);
 });
 
