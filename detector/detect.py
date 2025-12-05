@@ -28,7 +28,7 @@ def run_inference(img_bytes: bytes):
     if img is None:
         return {"fire_detected": False, "class": "none", "confidence": None, "error": "Unable to decode image"}
 
-    results = model.predict(source=img, save=False, imgsz=(640, 640), conf=0.25, verbose=False)
+    results = model.predict(source=img, save=False, imgsz=(640, 640), conf=0.65, verbose=False)
     boxes = results[0].boxes
     names = results[0].names
 

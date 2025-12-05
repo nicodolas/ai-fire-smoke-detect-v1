@@ -6,6 +6,8 @@ const router = express.Router();
 
 router.get("/:cameraId", async (req, res) => {
   // Lấy token Firebase từ query string
+  console.log("👉 Có yêu cầu kết nối từ Client!"); // Thêm dòng này
+  console.log("ID Camera:", req.params.cameraId);
   const token = req.query?.token;
   if (!token) return res.status(403).send("Missing token");
 
